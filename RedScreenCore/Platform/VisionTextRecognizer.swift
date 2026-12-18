@@ -1,3 +1,4 @@
+import Accelerate
 import CoreGraphics
 import Foundation
 import Vision
@@ -54,7 +55,7 @@ public struct VisionTextRecognizer: TextRecognizer {
         // Keep the native pass for small text and use a half-size pass only to refine matching
         // large-text lines. Normalized coordinates remain in the original image's unit grid.
         guard !heights.isEmpty, heights[heights.count / 2] >= 20,
-              let smaller = Self.halfSizeImage(image) else { return native }
+              let smaller = Self.halfSizeImage(pixels) else { return native }
         try Task.checkCancellation()
         let secondary = try await performRecognition(in: smaller)
         let refined = Self.refining(native, with: secondary)
@@ -81,16 +82,31 @@ public struct VisionTextRecognizer: TextRecognizer {
         return (request.value.results ?? []).compactMap(Self.observation(from:))
     }
 
-    private static func halfSizeImage(_ image: CGImage) -> CGImage? {
-        let width = max(1, image.width / 2)
-        let height = max(1, image.height / 2)
-        guard let space = image.colorSpace,
-              let context = CGContext(data: nil, width: width, height: height,
-                  bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
-                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        return context.makeImage()
+    /// Scales with vImage: drawing into a `CGContext` would leave a full-size copy of the
+    /// screenshot in a Core Graphics cache after the document closes.
+    static func halfSizeImage(_ pixels: DecodedPixels) -> CGImage? {
+        guard let layout = pixels.layout,
+              let dimensions = try? PixelDimensions(width: max(1, layout.dimensions.width / 2),
+                                                    height: max(1, layout.dimensions.height / 2)) else { return nil }
+        let half = PixelBufferLayout(dimensions: dimensions, colorSpace: layout.colorSpace)
+        var bytes = Data(count: half.byteCount)
+        let status = pixels.bytes.withUnsafeBytes { source in
+            bytes.withUnsafeMutableBytes { destination -> vImage_Error in
+                guard let from = source.baseAddress, let to = destination.baseAddress else {
+                    return kvImageNullPointerArgument
+                }
+                var input = vImage_Buffer(
+                    data: UnsafeMutableRawPointer(mutating: from), height: vImagePixelCount(layout.dimensions.height),
+                    width: vImagePixelCount(layout.dimensions.width), rowBytes: layout.bytesPerRow)
+                var output = vImage_Buffer(
+                    data: to, height: vImagePixelCount(dimensions.height),
+                    width: vImagePixelCount(dimensions.width), rowBytes: half.bytesPerRow)
+                // Channel order doesn't matter: all four are scaled alike.
+                return vImageScale_ARGB8888(&input, &output, nil, vImage_Flags(kvImageHighQualityResampling))
+            }
+        }
+        guard status == kvImageNoError else { return nil }
+        return DecodedPixels(bytes: bytes, layout: half).makeCGImage()
     }
 
     /// Match lines one-to-one so a secondary line cannot duplicate or reorder observations.

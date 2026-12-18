@@ -1,12 +1,13 @@
 import CoreGraphics
 import RedScreenCore
+import IOSurface
 import SwiftUI
 
 /// Shows the imported screenshot upright and aspect-fit, or a drop zone when nothing is open.
 struct DocumentView: View {
     let model: AppModel
 
-    @State private var displayImage: (sessionID: UUID, image: CGImage)?
+    @State private var displayImage: (sessionID: UUID, surface: IOSurface)?
     @State private var isDropTargeted = false
     @State private var showsTextRegions = false
     @State private var highlightsFindings = true
@@ -17,7 +18,7 @@ struct DocumentView: View {
     @State private var pan = CGSize.zero
     @State private var drag: ReviewDrag?
     @State private var draft: ImageRect?
-    @State private var preview: CGImage?
+    @State private var preview: IOSurface?
     /// The exact flattened raster shown as `preview`; the only thing Save and Copy may output.
     @State private var previewOutput: FlattenedRedactedImage?
     @State private var previewTask: Task<Void, Never>?
@@ -104,8 +105,8 @@ struct DocumentView: View {
         }
         .frame(minWidth: 720, minHeight: 420)
         .task(id: controller.document?.sessionID) {
-            if let id = controller.document?.sessionID, let image = controller.activePixels?.makeCGImage() {
-                displayImage = (id, image)
+            if let id = controller.document?.sessionID, let surface = controller.activePixels?.makeDisplaySurface() {
+                displayImage = (id, surface)
             } else {
                 displayImage = nil
             }
@@ -131,7 +132,7 @@ struct DocumentView: View {
                                                         height: max(1, proxy.size.height - 24)) {
                         let fit = AspectFitGeometry(imageDimensions: document.pixelDimensions, presentationSize: size)
                         let geometry = ReviewCanvasGeometry(fit: fit, zoom: zoom, pan: pan)
-                        imageCanvas(preview ?? displayImage.image, geometry: geometry, dimensions: document.pixelDimensions, viewport: size)
+                        imageCanvas(preview ?? displayImage.surface, geometry: geometry, dimensions: document.pixelDimensions, viewport: size)
                             .frame(width: size.width, height: size.height)
                             .id(document.sessionID)
                             .padding(12)
@@ -169,15 +170,16 @@ struct DocumentView: View {
         .accessibilityIdentifier("document-drop-target")
     }
 
-    private func imageCanvas(_ image: CGImage, geometry: ReviewCanvasGeometry,
+    private func imageCanvas(_ surface: IOSurface, geometry: ReviewCanvasGeometry,
                              dimensions: PixelDimensions, viewport: PresentationSize) -> some View {
         let frame = geometry.imageFrame
         return Color.clear.overlay(alignment: .topLeading) {
-            Image(image, scale: 1, label: Text(preview == nil ? "Imported screenshot" : "Redacted preview"))
-                .resizable()
-                .interpolation(.high)
+            ScreenshotLayerView(surface: surface)
                 .frame(width: frame.width, height: frame.height)
                 .offset(x: frame.minX, y: frame.minY)
+                .accessibilityElement()
+                .accessibilityLabel(preview == nil ? "Imported screenshot" : "Redacted preview")
+                .accessibilityAddTraits(.isImage)
                 .accessibilityIdentifier("document-image")
         }
         .overlay {
@@ -590,7 +592,7 @@ struct DocumentView: View {
             do {
                 let output = try await controller.renderReviewedImage()
                 guard !Task.isCancelled else { return }
-                preview = output.pixels.makeCGImage()
+                preview = output.pixels.makeDisplaySurface()
                 previewOutput = preview == nil ? nil : output
                 previewFailed = preview == nil
                 mode = .pan
@@ -707,7 +709,11 @@ struct DocumentView: View {
                 Button("Import…", action: model.chooseScreenshot)
                     .keyboardShortcut("o")
                     .accessibilityIdentifier("document-import-button")
-                Button("Close") { NSApplication.shared.keyWindow?.performClose(nil) }
+                Button("Close") {
+                    // Closing removes this view, so let the button's own action finish first.
+                    let window = NSApplication.shared.keyWindow
+                    DispatchQueue.main.async { window?.performClose(nil) }
+                }
                     .keyboardShortcut("w")
                     .accessibilityIdentifier("document-close-button")
             }
