@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import SwiftUI
 
 /// Hosts the document view in an AppKit window created on demand.
@@ -31,13 +32,13 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
         window.isRestorable = false
         window.tabbingMode = .disallowed
         window.contentMinSize = NSSize(width: 720, height: 420)
-        window.contentViewController = NSHostingController(rootView: DocumentView(model: model))
         window.setContentSize(NSSize(width: 900, height: 620))
         window.center()
         window.delegate = self
     }
 
     func present() {
+        installContent()
         NSApplication.shared.setActivationPolicy(.regular)
         NSApplication.shared.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -45,6 +46,25 @@ final class DocumentWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         model?.closeDocument()
+        removeContent()
         NSApplication.shared.setActivationPolicy(.accessory)
+    }
+
+    private func installContent() {
+        guard window.contentViewController == nil, let model else { return }
+        let frame = window.frame
+        window.contentViewController = NSHostingController(rootView: DocumentView(model: model))
+        window.setFrame(frame, display: false)
+    }
+
+    /// A closed window is only hidden: SwiftUI stops updating its view, and the window server keeps
+    /// the last surface it was given. Erase the shown pixels, then commit an empty window while it
+    /// is still on screen.
+    private func removeContent() {
+        if let content = window.contentView { ScreenshotLayerView.eraseAll(in: content) }
+        window.contentViewController = nil
+        window.contentView = NSView()
+        window.displayIfNeeded()
+        CATransaction.flush()
     }
 }
